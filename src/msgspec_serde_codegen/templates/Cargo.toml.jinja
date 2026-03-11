@@ -1,0 +1,10 @@
+[package]
+name = "{{ ctx.crate_name }}"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+{%- if has_enums(ctx.enums) %}
+serde_repr = "0.1"
+{%- endif %}

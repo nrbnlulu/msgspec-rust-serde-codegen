@@ -1,9 +1,281 @@
+from __future__ import annotations
+
+import enum
+import types as builtin_types
+import typing
 from pathlib import Path
+from typing import Any, Literal, get_args, get_origin, get_type_hints
+
+import minijinja
 import msgspec
 
 
 
-def geenerate(output_path: Path, rust_crate_name: str, structs: list[msgspec.Struct]) -> None:
-	...
-	
-	
+# ─── Context types ────────────────────────────────────────────────────────────
+
+
+class BuiltinType(msgspec.Struct):
+    ty: Literal["int", "str", "float", "bool", "bytes", "null"]
+    is_optional: bool = False
+
+
+class ListType(msgspec.Struct):
+    of_type: Any  # TypeNode
+    is_optional: bool = False
+
+
+class ObjectRefType(msgspec.Struct):
+    name: str
+    is_optional: bool = False
+
+
+class EnumRefType(msgspec.Struct):
+    name: str
+    is_optional: bool = False
+
+
+class FieldDefinition(msgspec.Struct):
+    f_name: str
+    of_type: Any  # TypeNode
+    is_flattened: bool = False
+
+
+class ObjectType(msgspec.Struct):
+    name: str
+    fields: list[FieldDefinition]
+
+
+class EnumMember(msgspec.Struct):
+    name: str  # Rust variant name (PascalCase)
+    value: int | None = None  # for int enums
+    rename: str | None = None  # for string enums: the serde rename value
+
+
+class EnumType(msgspec.Struct):
+    name: str
+    members: list[EnumMember]
+    is_int_enum: bool = False
+
+type AllPossibleTypes = EnumType | ObjectType | BuiltinType | ListType
+
+class CodegenContext(msgspec.Struct):
+    crate_name: str
+    structs: list[ObjectType]
+    enums: list[EnumType]
+
+
+# ─── Type introspection ───────────────────────────────────────────────────────
+
+
+def _to_pascal_case(s: str) -> str:
+    return "".join(word.capitalize() for word in s.lower().split("_"))
+
+
+def _is_union(t: Any) -> bool:
+    return get_origin(t) is typing.Union or isinstance(t, builtin_types.UnionType)
+
+
+def _build_type_node(t: Any) -> AllPossibleTypes:
+    is_optional = False
+
+    if _is_union(t):
+        args = get_args(t)
+        non_none = [a for a in args if a is not type(None)]
+        if len(non_none) < len(args):
+            is_optional = True
+        if len(non_none) == 0:
+            return BuiltinType(ty="null", is_optional=True)
+        if len(non_none) == 1:
+            t = non_none[0]
+        else:
+            raise ValueError(f"Union with multiple non-None args not supported: {t}")
+
+    if t is type(None):
+        return BuiltinType(ty="null", is_optional=True)
+
+    # Order matters: bool must come before int (bool is subclass of int)
+    if t is bool:
+        return BuiltinType(ty="bool", is_optional=is_optional)
+    if t is int:
+        return BuiltinType(ty="int", is_optional=is_optional)
+    if t is float:
+        return BuiltinType(ty="float", is_optional=is_optional)
+    if t is str:
+        return BuiltinType(ty="str", is_optional=is_optional)
+    if t is bytes:
+        return BuiltinType(ty="bytes", is_optional=is_optional)
+
+    if get_origin(t) is list:
+        args = get_args(t)
+        inner = _build_type_node(args[0]) if args else BuiltinType(ty="str")
+        return ListType(of_type=inner, is_optional=is_optional)
+
+    if isinstance(t, type) and issubclass(t, enum.Enum):
+        return EnumRefType(name=t.__name__, is_optional=is_optional)
+
+    if isinstance(t, type) and issubclass(t, msgspec.Struct):
+        return ObjectRefType(name=t.__name__, is_optional=is_optional)
+
+    raise ValueError(f"Unsupported type: {t}")
+
+
+def _build_enum(cls: type) -> EnumType:
+    is_int_enum = issubclass(cls, enum.IntEnum)
+    members = []
+    for member in cls:
+        name = _to_pascal_case(member.name)
+        if is_int_enum:
+            members.append(EnumMember(name=name, value=int(member.value)))
+        else:
+            members.append(EnumMember(name=name, rename=str(member.value)))
+    return EnumType(name=cls.__name__, members=members, is_int_enum=is_int_enum)
+
+
+def _build_struct(cls: type) -> ObjectType:
+    fields: list[FieldDefinition] = []
+
+    # Find direct msgspec.Struct base (for inheritance flattening)
+    base: type | None = None
+    for b in cls.__bases__:
+        if b is not msgspec.Struct and isinstance(b, type) and issubclass(b, msgspec.Struct):
+            base = b
+            break
+
+    if base is not None:
+        fields.append(
+            FieldDefinition(
+                f_name=base.__name__.lower(),
+                of_type=ObjectRefType(name=base.__name__),
+                is_flattened=True,
+            )
+        )
+
+    all_hints = get_type_hints(cls)
+    base_hints = get_type_hints(base) if base is not None else {}
+    own_hints = {k: v for k, v in all_hints.items() if k not in base_hints}
+
+    for field_name, field_type in own_hints.items():
+        fields.append(FieldDefinition(f_name=field_name, of_type=_build_type_node(field_type)))
+
+    return ObjectType(name=cls.__name__, fields=fields)
+
+
+def _collect_referenced_types(t: Any, visit: Any) -> None:
+    if _is_union(t):
+        for arg in get_args(t):
+            if arg is not type(None):
+                _collect_referenced_types(arg, visit)
+        return
+    if get_origin(t) is list:
+        for arg in get_args(t):
+            _collect_referenced_types(arg, visit)
+        return
+    if isinstance(t, type) and (
+        issubclass(t, msgspec.Struct) or issubclass(t, enum.Enum)
+    ):
+        visit(t)
+
+
+def build_context(rust_crate_name: str, structs: list[type]) -> CodegenContext:
+    objects: list[ObjectType] = []
+    enums: list[EnumType] = []
+    visited: set[type] = set()
+
+    def visit(t: type) -> None:
+        if t in visited or t is msgspec.Struct:
+            return
+        visited.add(t)
+
+        if isinstance(t, type) and issubclass(t, enum.Enum):
+            enums.append(_build_enum(t))
+            return
+
+        if isinstance(t, type) and issubclass(t, msgspec.Struct):
+            # Visit base class first so it appears before derived in output
+            for b in t.__bases__:
+                if b is not msgspec.Struct and isinstance(b, type) and issubclass(b, msgspec.Struct):
+                    visit(b)
+            objects.append(_build_struct(t))
+            # Visit types referenced in fields
+            for hint_type in get_type_hints(t).values():
+                _collect_referenced_types(hint_type, visit)
+
+    for s in structs:
+        visit(s)
+
+    return CodegenContext(crate_name=rust_crate_name, structs=objects, enums=enums)
+
+
+# ─── Template helpers ─────────────────────────────────────────────────────────
+
+
+def rust_type(type_node: Any) -> str:
+    base = _rust_type_base(type_node)
+    if type_node.is_optional:
+        return f"Option<{base}>"
+    return base
+
+
+def _rust_type_base(type_node: Any) -> str:
+    if isinstance(type_node, BuiltinType):
+        return {
+            "int": "i64",
+            "str": "String",
+            "float": "f64",
+            "bool": "bool",
+            "bytes": "Vec<u8>",
+            "null": "()",
+        }[type_node.ty]
+    if isinstance(type_node, ListType):
+        return f"Vec<{rust_type(type_node.of_type)}>"
+    if isinstance(type_node, (ObjectRefType, EnumRefType)):
+        return type_node.name
+    raise ValueError(f"Unknown type node: {type_node}")
+
+
+def has_int_enums(enums: list[EnumType]) -> bool:
+    return any(e.is_int_enum for e in enums)
+
+
+# ─── Code generation ──────────────────────────────────────────────────────────
+
+_TEMPLATES_DIR = Path(__file__).parent / "templates"
+
+
+def _make_env() -> minijinja.Environment:
+    env = minijinja.Environment(loader=minijinja.load_from_path(str(_TEMPLATES_DIR)))
+    return env
+
+
+def generate(
+    output_path: Path,
+    rust_crate_name: str,
+    structs: list[type],
+) -> None:
+    """Generate a Rust serde lib crate from msgspec Struct/Enum types.
+
+    Args:
+        output_path: Directory where the crate will be written.
+        rust_crate_name: Name for the generated Rust crate.
+        structs: List of msgspec Struct (or Enum) classes to generate types for.
+    """
+    ctx = build_context(rust_crate_name, structs)
+    env = _make_env()
+
+    src_dir = output_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+
+    lib_rs = env.render_template(
+        "lib.rs.jinja",
+        ctx=ctx,
+        rust_type=rust_type,
+        has_enums=has_int_enums,
+    )
+    (src_dir / "lib.rs").write_text(lib_rs)
+
+    cargo_toml = env.render_template(
+        "Cargo.toml.jinja",
+        ctx=ctx,
+        has_enums=has_int_enums,
+    )
+    (output_path / "Cargo.toml").write_text(cargo_toml)

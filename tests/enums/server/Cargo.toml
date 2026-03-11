@@ -1,0 +1,13 @@
+[package]
+name = "enums-server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "enums-server"
+path = "src/main.rs"
+
+[dependencies]
+enums-types = { path = "../generated" }
+testcase-server = { path = "../../testcase-server" }
+tokio = { version = "1", features = ["full"] }

@@ -50,10 +50,6 @@ class Color(enum.Enum):
     RED = "red yadayada"
     BLUE = "blue"
 
-class Status(enum.IntEnum):
-    PENDING = 1
-    DONE = 2
-    
 
 class StrictMixed(enum.Enum):
     ID100 = 100
@@ -76,13 +72,6 @@ pub enum Color {
     
     #[serde(rename = "blue")]
     Blue,
-}
-
-#[derive(Serialize_repr, Deserialize_repr, Debug, PartialEq)]
-#[repr(i64)] // For IntEnums
-pub enum Status {
-    Pending = 1,
-    Done = 2,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

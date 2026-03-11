@@ -1,0 +1,41 @@
+use serde::{Deserialize, Serialize};
+{%- if has_enums(ctx.enums) %}
+use serde_repr::{Deserialize_repr, Serialize_repr};
+{%- endif %}
+{%- for struct in ctx.structs %}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct {{ struct.name }} {
+{%- for field in struct.fields %}
+{%- if field.is_flattened %}
+    #[serde(flatten)]
+    pub {{ field.f_name }}: {{ rust_type(field.of_type) }},
+{%- else %}
+    pub {{ field.f_name }}: {{ rust_type(field.of_type) }},
+{%- endif %}
+{%- endfor %}
+}
+{%- endfor %}
+{%- for enum_ in ctx.enums %}
+{%- if enum_.is_int_enum %}
+
+#[derive(Serialize_repr, Deserialize_repr, Debug, Clone, PartialEq)]
+#[repr(i64)]
+pub enum {{ enum_.name }} {
+{%- for member in enum_.members %}
+    {{ member.name }} = {{ member.value }},
+{%- endfor %}
+}
+{%- else %}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum {{ enum_.name }} {
+{%- for member in enum_.members %}
+{%- if member.rename is not none %}
+    #[serde(rename = "{{ member.rename }}")]
+{%- endif %}
+    {{ member.name }},
+{%- endfor %}
+}
+{%- endif %}
+{%- endfor %}

@@ -1,0 +1,13 @@
+[package]
+name = "vectors-server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "vectors-server"
+path = "src/main.rs"
+
+[dependencies]
+vectors-types = { path = "../generated" }
+testcase-server = { path = "../../testcase-server" }
+tokio = { version = "1", features = ["full"] }
