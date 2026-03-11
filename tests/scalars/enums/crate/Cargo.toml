@@ -4,6 +4,10 @@ name = "enums-cli"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "enums_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "enums-cli"
 path = "src/main.rs"

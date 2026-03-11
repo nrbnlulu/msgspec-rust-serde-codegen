@@ -4,6 +4,10 @@ name = "builtins-cli"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "builtins_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "builtins-cli"
 path = "src/main.rs"

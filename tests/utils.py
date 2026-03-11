@@ -19,6 +19,7 @@ def create_cli_binary(
     binary_name: str,
     main_content: str,
     cargo_deps: str | None = None,
+    with_lib: bool = True,
 ) -> Path:
     """Create and build a CLI binary with custom main.rs and Cargo.toml.
 
@@ -27,6 +28,7 @@ def create_cli_binary(
         binary_name: Name of the binary (package name and binary name).
         main_content: Content for src/main.rs.
         cargo_deps: Additional dependencies to add to Cargo.toml. If None, uses defaults.
+        with_lib: If True, keep both lib and bin targets (for testing generated libs).
 
     Returns:
         Path to the built binary.
@@ -39,7 +41,29 @@ serde_repr = "0.1"
 """
     (crate_path / "src" / "main.rs").write_text(main_content)
 
-    cargo_content = f"""
+    # Rust lib names use underscores, not hyphens
+    lib_name = binary_name.replace("-", "_")
+
+    if with_lib:
+        cargo_content = f"""
+[package]
+name = "{binary_name}"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "{lib_name}"
+path = "src/lib.rs"
+
+[[bin]]
+name = "{binary_name}"
+path = "src/main.rs"
+
+[dependencies]
+{cargo_deps}
+"""
+    else:
+        cargo_content = f"""
 [package]
 name = "{binary_name}"
 version = "0.1.0"

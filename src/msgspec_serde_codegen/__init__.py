@@ -9,6 +9,7 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 import loguru
 import minijinja
 import msgspec
+import msgspec.inspect as inspect
 
 # ─── Context types ────────────────────────────────────────────────────────────
 
@@ -75,8 +76,26 @@ class EnumType(msgspec.Struct):
     is_int_enum: bool = False
 
 
+class UnionVariant(msgspec.Struct):
+    """A variant in a tagged union enum."""
+
+    name: str  # Rust variant name (PascalCase)
+    struct_name: str  # The Python/Rust struct name
+    tag: str  # The tag value for this variant
+    tag_field: str  # The tag field name (e.g., "type")
+
+
+class UnionType(msgspec.Struct):
+    """A tagged union of msgspec Struct types."""
+
+    name: str
+    variants: list[UnionVariant]
+    tag_field: str  # Common tag field name for all variants
+    is_optional: bool = False
+
+
 type AllPossibleTypes = (
-    EnumType | ObjectType | BuiltinType | ListType | DictType | CustomType
+    EnumType | ObjectType | BuiltinType | ListType | DictType | CustomType | UnionType
 )
 
 
@@ -84,6 +103,7 @@ class CodegenContext(msgspec.Struct):
     crate_name: str
     structs: list[ObjectType]
     enums: list[EnumType]
+    unions: list[UnionType]
     custom_types: dict[type, CustomType]
 
 
@@ -96,6 +116,76 @@ def _to_pascal_case(s: str) -> str:
 
 def _is_union(t: Any) -> bool:
     return get_origin(t) is typing.Union or isinstance(t, builtin_types.UnionType)
+
+
+def _build_union_type(
+    types: tuple[type, ...],
+    struct_name: str | None,
+    field_name: str | None,
+    is_optional: bool,
+) -> UnionType:
+    """Build a tagged union type from msgspec Struct types.
+
+    All struct types must have tag=True to be used in a tagged union.
+    """
+
+    def _error(msg: str) -> ValueError:
+        if struct_name and field_name:
+            return ValueError(f"{msg} in {struct_name}.{field_name}")
+        elif struct_name:
+            return ValueError(f"{msg} in {struct_name}")
+        return ValueError(msg)
+
+    variants: list[UnionVariant] = []
+    tag_field: str | None = None
+
+    for t in types:
+        if not (isinstance(t, type) and issubclass(t, msgspec.Struct)):
+            raise _error(f"Union member {t} is not a msgspec.Struct")
+
+        # Get type info from msgspec
+        info = inspect.type_info(t)
+
+        # Check if struct has a tag
+        if not hasattr(info, "tag_field") or info.tag_field is None:
+            raise _error(
+                f"Struct {t.__name__} must have tag=True to be used in a union. "
+                f"Define as: class {t.__name__}(msgspec.Struct, tag=True)"
+            )
+
+        # Validate all structs use the same tag field name
+        if tag_field is None:
+            tag_field = info.tag_field
+        elif tag_field != info.tag_field:
+            raise _error(
+                f"Union members must share the same tag_field. "
+                f"{t.__name__} uses '{info.tag_field}' but expected '{tag_field}'"
+            )
+
+        # Create variant name (PascalCase)
+        variant_name = _to_pascal_case(t.__name__)
+
+        variants.append(
+            UnionVariant(
+                name=variant_name,
+                struct_name=t.__name__,
+                tag=str(info.tag) if info.tag is not None else t.__name__,
+                tag_field=info.tag_field,
+            )
+        )
+
+    if tag_field is None:
+        raise _error("No tagged structs found in union")
+
+    # Generate a name for the union type
+    union_name = "".join(v.name for v in variants)
+
+    return UnionType(
+        name=union_name,
+        variants=variants,
+        tag_field=tag_field,
+        is_optional=is_optional,
+    )
 
 
 def _build_type_node(
@@ -123,7 +213,21 @@ def _build_type_node(
         if len(non_none) == 1:
             t = non_none[0]
         else:
-            raise _error(f"Union with multiple non-None args not supported: {t}")
+            # Check if this is a union of msgspec Struct types (tagged union)
+            all_structs = all(
+                isinstance(a, type) and issubclass(a, msgspec.Struct) for a in non_none
+            )
+            if all_structs:
+                return _build_union_type(
+                    non_none,
+                    struct_name,
+                    field_name,
+                    is_optional,
+                )
+            raise _error(
+                f"Union with multiple non-None args not supported: {t}. "
+                "For tagged unions, all types must be msgspec.Struct with tag=True"
+            )
 
     if t is type(None):
         return BuiltinType(ty="null", is_optional=True)
@@ -155,7 +259,9 @@ def _build_type_node(
             f"Bare 'dict' type detected in {struct_name}.{field_name if field_name else 'field'} - "
             "using serde_json::Value as fallback. Consider using dict[K, V] for better type safety."
         )
-        return CustomType(ty="serde_json::Value", use="serde_json", is_optional=is_optional)
+        return CustomType(
+            ty="serde_json::Value", use="serde_json", is_optional=is_optional
+        )
 
     if get_origin(t) is dict:
         args = get_args(t)
@@ -263,6 +369,39 @@ def _collect_referenced_types(t: Any, visit: Any) -> None:
         visit(t)
 
 
+def _collect_referenced_types_with_unions(
+    t: Any,
+    visit_struct: Any,
+    visit_union: Any,
+) -> None:
+    """Collect referenced types including unions."""
+    if _is_union(t):
+        args = get_args(t)
+        non_none = [a for a in args if a is not type(None)]
+        # Check if it's a tagged union of structs
+        if len(non_none) > 1 and all(
+            isinstance(a, type) and issubclass(a, msgspec.Struct) for a in non_none
+        ):
+            visit_union(t)
+            return
+        # Otherwise just recurse
+        for arg in non_none:
+            _collect_referenced_types_with_unions(arg, visit_struct, visit_union)
+        return
+    if get_origin(t) is list:
+        for arg in get_args(t):
+            _collect_referenced_types_with_unions(arg, visit_struct, visit_union)
+        return
+    if get_origin(t) is dict:
+        for arg in get_args(t):
+            _collect_referenced_types_with_unions(arg, visit_struct, visit_union)
+        return
+    if isinstance(t, type) and issubclass(t, msgspec.Struct):
+        visit_struct(t)
+    if isinstance(t, type) and issubclass(t, enum.Enum):
+        visit_struct(t)  # enums are handled by visit_struct's enum branch
+
+
 def build_context(
     rust_crate_name: str,
     structs: list[type],
@@ -270,12 +409,14 @@ def build_context(
 ) -> CodegenContext:
     objects: list[ObjectType] = []
     enums: list[EnumType] = []
-    visited: set[type] = set()
+    unions: list[UnionType] = []
+    visited_structs: set[type] = set()
+    visited_unions: set[tuple[type, ...]] = set()
 
-    def visit(t: type) -> None:
-        if t in visited or t is msgspec.Struct:
+    def visit_struct(t: type) -> None:
+        if t in visited_structs or t is msgspec.Struct:
             return
-        visited.add(t)
+        visited_structs.add(t)
 
         if isinstance(t, type) and issubclass(t, enum.Enum):
             enums.append(_build_enum(t))
@@ -289,19 +430,41 @@ def build_context(
                     and isinstance(b, type)
                     and issubclass(b, msgspec.Struct)
                 ):
-                    visit(b)
+                    visit_struct(b)
             objects.append(_build_struct(t, custom_types))
             # Visit types referenced in fields
             for hint_type in get_type_hints(t).values():
-                _collect_referenced_types(hint_type, visit)
+                _collect_referenced_types_with_unions(
+                    hint_type, visit_struct, visit_union
+                )
+
+    def visit_union(t: type) -> None:
+        """Visit a union type and build it."""
+        args = get_args(t)
+        non_none = tuple(a for a in args if a is not type(None))
+        # Create a hashable key for deduplication
+        union_key = tuple(sorted(id(a) for a in non_none))
+        if union_key in visited_unions:
+            return
+        visited_unions.add(union_key)
+
+        # Build the union type
+        union_type = _build_union_type(non_none, None, None, False)
+        unions.append(union_type)
+
+        # Visit the struct types in the union
+        for a in non_none:
+            if isinstance(a, type) and issubclass(a, msgspec.Struct):
+                visit_struct(a)
 
     for s in structs:
-        visit(s)
+        visit_struct(s)
 
     return CodegenContext(
         crate_name=rust_crate_name,
         structs=objects,
         enums=enums,
+        unions=unions,
         custom_types=custom_types or {},
     )
 
@@ -334,6 +497,8 @@ def _rust_type_base(type_node: Any) -> str:
         key_ty = rust_type(type_node.key_type)
         value_ty = rust_type(type_node.value_type)
         return f"std::collections::HashMap<{key_ty}, {value_ty}>"
+    if isinstance(type_node, UnionType):
+        return type_node.name
     if isinstance(type_node, (ObjectRefType, EnumRefType)):
         return type_node.name
     raise ValueError(f"Unknown type node: {type_node}")
@@ -347,7 +512,10 @@ def uses_serde_json(ctx: CodegenContext) -> bool:
     """Check if any struct field uses serde_json::Value."""
     for struct in ctx.structs:
         for field in struct.fields:
-            if isinstance(field.of_type, CustomType) and "serde_json" in field.of_type.ty:
+            if (
+                isinstance(field.of_type, CustomType)
+                and "serde_json" in field.of_type.ty
+            ):
                 return True
     return False
 

@@ -4,6 +4,10 @@ name = "bare-dict-types"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "bare_dict_types"
+path = "src/lib.rs"
+
 [[bin]]
 name = "bare-dict-types"
 path = "src/main.rs"

@@ -4,6 +4,10 @@ name = "dicts-types"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "dicts_types"
+path = "src/lib.rs"
+
 [[bin]]
 name = "dicts-types"
 path = "src/main.rs"

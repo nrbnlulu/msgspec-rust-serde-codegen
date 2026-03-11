@@ -39,3 +39,14 @@ pub enum {{ enum_.name }} {
 }
 {%- endif %}
 {%- endfor %}
+{%- for union in ctx.unions %}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "{{ union.tag_field }}")]
+pub enum {{ union.name }} {
+{%- for variant in union.variants %}
+    #[serde(rename = "{{ variant.tag }}")]
+    {{ variant.name }}({{ variant.struct_name }}),
+{%- endfor %}
+}
+{%- endfor %}
