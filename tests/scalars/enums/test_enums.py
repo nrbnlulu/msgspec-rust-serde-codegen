@@ -1,9 +1,8 @@
 """Test case for enum types."""
 
 import enum
-import json
-import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import msgspec
@@ -78,25 +77,16 @@ fn main() {
 
 def test_enum_types(cli_binary: Path) -> None:
     """Test that enum types are correctly serialized and deserialized."""
-    tmp_dir = Path(__file__).parent.parent.parent / "tmp" / "enums"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    py_json = tmp_dir / "py.json"
-    rs_json = tmp_dir / "rs.json"
-    try:
-        test_data = {
-            "color": "red yadayada",
-            "status": 1,
-        }
-        py_json.write_text(json.dumps(test_data))
-
+    instance = EnumTypes(color=Color.RED, status=Status.PENDING)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        py_json = tmp_path / "py.json"
+        rs_json = tmp_path / "rs.json"
+        py_json.write_bytes(msgspec.json.encode(instance))
         result = subprocess.run(
             [str(cli_binary), str(py_json), str(rs_json)],
             capture_output=True,
             text=True,
         )
         assert result.returncode == 0, f"binary failed:\n{result.stderr}"
-
-        rs_data = json.loads(rs_json.read_text())
-        assert rs_data == test_data
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        assert msgspec.json.decode(rs_json.read_bytes(), type=EnumTypes) == instance

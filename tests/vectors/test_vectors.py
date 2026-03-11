@@ -1,9 +1,8 @@
 """Test case for list/vector types (builtins, enums, inheritance)."""
 
 import enum
-import json
-import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import msgspec
@@ -65,34 +64,31 @@ def cli_binary() -> Path:
     return create_cli_binary(CRATE_DIR, BINARY_NAME, MAIN_CONTENT)
 
 
-def _run(cli_binary: Path, test_data: dict) -> dict:
-    tmp_dir = TEST_DIR.parent / "tmp" / "vectors"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    py_json = tmp_dir / "py.json"
-    rs_json = tmp_dir / "rs.json"
-    try:
-        py_json.write_text(json.dumps(test_data))
+def _run(cli_binary: Path, instance: VectorTypes) -> VectorTypes:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        py_json = tmp_path / "py.json"
+        rs_json = tmp_path / "rs.json"
+        py_json.write_bytes(msgspec.json.encode(instance))
         result = subprocess.run(
             [str(cli_binary), str(py_json), str(rs_json)],
             capture_output=True,
             text=True,
         )
         assert result.returncode == 0, f"binary failed:\n{result.stderr}"
-        return json.loads(rs_json.read_text())
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return msgspec.json.decode(rs_json.read_bytes(), type=VectorTypes)
 
 
 def test_vector_types(cli_binary: Path) -> None:
-    test_data = {
-        "ints": [1, 2, 3],
-        "strs": ["a", "b", "c"],
-        "colors": ["red", "blue", "red"],
-        "items": [{"x": 1, "y": "hello"}, {"x": 2, "y": "world"}],
-    }
-    assert _run(cli_binary, test_data) == test_data
+    instance = VectorTypes(
+        ints=[1, 2, 3],
+        strs=["a", "b", "c"],
+        colors=[Color.RED, Color.BLUE, Color.RED],
+        items=[Derived(x=1, y="hello"), Derived(x=2, y="world")],
+    )
+    assert _run(cli_binary, instance) == instance
 
 
 def test_empty_vectors(cli_binary: Path) -> None:
-    test_data = {"ints": [], "strs": [], "colors": [], "items": []}
-    assert _run(cli_binary, test_data) == test_data
+    instance = VectorTypes(ints=[], strs=[], colors=[], items=[])
+    assert _run(cli_binary, instance) == instance

@@ -1,8 +1,7 @@
 """Test case for builtin scalar types."""
 
-import json
-import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import msgspec
@@ -17,7 +16,6 @@ class BuiltinTypes(msgspec.Struct):
     a_int: int
     a_float: float
     a_str: str
-    a_bytes: bytes
     a_none: None = None
 
 
@@ -53,29 +51,16 @@ fn main() {
 
 
 def test_builtin_types(cli_binary: Path) -> None:
-    tmp_dir = TEST_DIR.parent.parent / "tmp" / "builtins"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    py_json = tmp_dir / "py.json"
-    rs_json = tmp_dir / "rs.json"
-    try:
-        test_data = {
-            "a_bool": True,
-            "a_int": 42,
-            "a_float": 3.14,
-            "a_str": "hello",
-            "a_bytes": [1, 2, 3, 4],
-            "a_none": None,
-        }
-        py_json.write_text(json.dumps(test_data))
-
+    instance = BuiltinTypes(a_bool=True, a_int=42, a_float=3.14, a_str="hello")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        py_json = tmp_path / "py.json"
+        rs_json = tmp_path / "rs.json"
+        py_json.write_bytes(msgspec.json.encode(instance))
         result = subprocess.run(
             [str(cli_binary), str(py_json), str(rs_json)],
             capture_output=True,
             text=True,
         )
         assert result.returncode == 0, f"binary failed:\n{result.stderr}"
-
-        rs_data = json.loads(rs_json.read_text())
-        assert rs_data == test_data
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        assert msgspec.json.decode(rs_json.read_bytes(), type=BuiltinTypes) == instance

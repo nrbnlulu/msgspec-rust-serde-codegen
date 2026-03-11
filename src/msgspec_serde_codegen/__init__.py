@@ -10,7 +10,6 @@ import minijinja
 import msgspec
 
 
-
 # ─── Context types ────────────────────────────────────────────────────────────
 
 
@@ -56,7 +55,9 @@ class EnumType(msgspec.Struct):
     members: list[EnumMember]
     is_int_enum: bool = False
 
+
 type AllPossibleTypes = EnumType | ObjectType | BuiltinType | ListType
+
 
 class CodegenContext(msgspec.Struct):
     crate_name: str
@@ -137,7 +138,11 @@ def _build_struct(cls: type) -> ObjectType:
     # Find direct msgspec.Struct base (for inheritance flattening)
     base: type | None = None
     for b in cls.__bases__:
-        if b is not msgspec.Struct and isinstance(b, type) and issubclass(b, msgspec.Struct):
+        if (
+            b is not msgspec.Struct
+            and isinstance(b, type)
+            and issubclass(b, msgspec.Struct)
+        ):
             base = b
             break
 
@@ -155,7 +160,9 @@ def _build_struct(cls: type) -> ObjectType:
     own_hints = {k: v for k, v in all_hints.items() if k not in base_hints}
 
     for field_name, field_type in own_hints.items():
-        fields.append(FieldDefinition(f_name=field_name, of_type=_build_type_node(field_type)))
+        fields.append(
+            FieldDefinition(f_name=field_name, of_type=_build_type_node(field_type))
+        )
 
     return ObjectType(name=cls.__name__, fields=fields)
 
@@ -193,7 +200,11 @@ def build_context(rust_crate_name: str, structs: list[type]) -> CodegenContext:
         if isinstance(t, type) and issubclass(t, msgspec.Struct):
             # Visit base class first so it appears before derived in output
             for b in t.__bases__:
-                if b is not msgspec.Struct and isinstance(b, type) and issubclass(b, msgspec.Struct):
+                if (
+                    b is not msgspec.Struct
+                    and isinstance(b, type)
+                    and issubclass(b, msgspec.Struct)
+                ):
                     visit(b)
             objects.append(_build_struct(t))
             # Visit types referenced in fields

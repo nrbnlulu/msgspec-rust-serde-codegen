@@ -1,8 +1,7 @@
 """Test case for struct inheritance (serde flatten)."""
 
-import json
-import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import msgspec
@@ -55,20 +54,16 @@ def cli_binary() -> Path:
 
 
 def test_inheritance(cli_binary: Path) -> None:
-    # JSON is flat because serde(flatten) merges base fields
-    test_data = {"a": 1, "label": "hello", "b": "world", "value": 2.5}
-    tmp_dir = TEST_DIR.parent / "tmp" / "inheritance"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    py_json = tmp_dir / "py.json"
-    rs_json = tmp_dir / "rs.json"
-    try:
-        py_json.write_text(json.dumps(test_data))
+    instance = Derived(a=1, label="hello", b="world", value=2.5)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        py_json = tmp_path / "py.json"
+        rs_json = tmp_path / "rs.json"
+        py_json.write_bytes(msgspec.json.encode(instance))
         result = subprocess.run(
             [str(cli_binary), str(py_json), str(rs_json)],
             capture_output=True,
             text=True,
         )
         assert result.returncode == 0, f"binary failed:\n{result.stderr}"
-        assert json.loads(rs_json.read_text()) == test_data
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        assert msgspec.json.decode(rs_json.read_bytes(), type=Derived) == instance
