@@ -1,10 +1,11 @@
 """Test case for enum types."""
 
 import enum
+import json
+import shutil
 import subprocess
 from pathlib import Path
 
-import httpx
 import msgspec
 import pytest
 
@@ -41,7 +42,7 @@ def testcase_crate_path() -> Path:
 @pytest.fixture
 def testcase_binary_name() -> str:
     """Name of the binary to run."""
-    return "enums-server"
+    return "enums-cli"
 
 
 @pytest.fixture
@@ -56,104 +57,46 @@ def generated_crate(testcase_crate_path: Path) -> Path:
 
 
 @pytest.fixture
-def server_binary(generated_crate: Path, server_port: int) -> Path:
-    """Build the server binary."""
-    # Create main.rs
-    main_content = f"""
-use axum::{{
-    extract::Json,
-    http::StatusCode,
-    routing::{{get, post}},
-    Router,
-}};
-use enums_server::{{EnumTypes, Color, Status}};
+def main_content() -> str:
+    return """
+use std::env;
+use std::fs;
+use enums_cli::{EnumTypes};
 
-#[tokio::main]
-async fn main() {{
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/test-case", post(test_case));
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let input_path = &args[1];
+    let output_path = &args[2];
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:{server_port}").await.unwrap();
-    axum::serve(listener, app).await.unwrap();
-}}
-
-async fn health() -> StatusCode {{
-    StatusCode::OK
-}}
-
-async fn test_case(Json(payload): Json<EnumTypes>) -> Json<EnumTypes> {{
-    Json(payload)
-}}
+    let json_str = fs::read_to_string(input_path).expect("failed to read input");
+    let value: EnumTypes = serde_json::from_str(&json_str).expect("failed to deserialize");
+    let out = serde_json::to_string(&value).expect("failed to serialize");
+    fs::write(output_path, out).expect("failed to write output");
+}
 """
-    (generated_crate / "src" / "main.rs").write_text(main_content)
-
-    # Create Cargo.toml - the generated lib is in the same crate
-    cargo_content = """
-[package]
-name = "enums-server"
-version = "0.1.0"
-edition = "2021"
-
-[[bin]]
-name = "enums-server"
-path = "src/main.rs"
-
-[dependencies]
-axum = "0.7"
-tokio = { version = "1", features = ["full"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_repr = "0.1"
-"""
-    (generated_crate / "Cargo.toml").write_text(cargo_content)
-
-    # Build
-    build_result = subprocess.run(
-        ["cargo", "build", "--bin", "enums-server"],
-        cwd=generated_crate,
-        capture_output=True,
-        text=True,
-    )
-    if build_result.returncode != 0:
-        raise RuntimeError(f"Build failed:\n{build_result.stderr}")
-
-    return generated_crate / "target" / "debug" / "enums-server"
 
 
-@pytest.mark.asyncio
-async def test_enum_types(server_binary: Path, server_port: int) -> None:
+def test_enum_types(cli_binary: Path) -> None:
     """Test that enum types are correctly serialized and deserialized."""
-    import time
-
-    base_url = f"http://127.0.0.1:{server_port}"
-
-    # Start server
-    process = subprocess.Popen([str(server_binary)])
+    tmp_dir = Path(__file__).parent.parent.parent / "tmp" / "enums"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    py_json = tmp_dir / "py.json"
+    rs_json = tmp_dir / "rs.json"
     try:
-        # Wait for health
-        start_time = time.time()
-        while time.time() - start_time < 30:
-            try:
-                response = httpx.get(f"{base_url}/health")
-                if response.status_code == 200:
-                    break
-            except httpx.ConnectError:
-                pass
-            time.sleep(0.5)
-        else:
-            raise TimeoutError("Server did not become healthy")
-
         test_data = {
             "color": "red yadayada",
             "status": 1,
         }
+        py_json.write_text(json.dumps(test_data))
 
-        async with httpx.AsyncClient(base_url=base_url) as client:
-            response = await client.post("/test-case", json=test_data)
+        result = subprocess.run(
+            [str(cli_binary), str(py_json), str(rs_json)],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, f"binary failed:\n{result.stderr}"
 
-        assert response.status_code == 200
-        result = response.json()
-        assert result == test_data
+        rs_data = json.loads(rs_json.read_text())
+        assert rs_data == test_data
     finally:
-        process.terminate()
-        process.wait()
+        shutil.rmtree(tmp_dir, ignore_errors=True)

@@ -1,26 +1,15 @@
 
-use axum::{
-    extract::Json,
-    http::StatusCode,
-    routing::{get, post},
-    Router,
-};
-use enums_server::{EnumTypes, Color, Status};
+use std::env;
+use std::fs;
+use enums_cli::{EnumTypes};
 
-#[tokio::main]
-async fn main() {
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/test-case", post(test_case));
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let input_path = &args[1];
+    let output_path = &args[2];
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:45419").await.unwrap();
-    axum::serve(listener, app).await.unwrap();
-}
-
-async fn health() -> StatusCode {
-    StatusCode::OK
-}
-
-async fn test_case(Json(payload): Json<EnumTypes>) -> Json<EnumTypes> {
-    Json(payload)
+    let json_str = fs::read_to_string(input_path).expect("failed to read input");
+    let value: EnumTypes = serde_json::from_str(&json_str).expect("failed to deserialize");
+    let out = serde_json::to_string(&value).expect("failed to serialize");
+    fs::write(output_path, out).expect("failed to write output");
 }

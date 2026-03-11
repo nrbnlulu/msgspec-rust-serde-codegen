@@ -1,26 +1,15 @@
 
-use axum::{
-    extract::Json,
-    http::StatusCode,
-    routing::{get, post},
-    Router,
-};
-use vectors_server::{VectorTypes, Color, Base, Derived};
+use std::env;
+use std::fs;
+use vectors_cli::{VectorTypes};
 
-#[tokio::main]
-async fn main() {
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/test-case", post(test_case));
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let input_path = &args[1];
+    let output_path = &args[2];
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:39787").await.unwrap();
-    axum::serve(listener, app).await.unwrap();
-}
-
-async fn health() -> StatusCode {
-    StatusCode::OK
-}
-
-async fn test_case(Json(payload): Json<VectorTypes>) -> Json<VectorTypes> {
-    Json(payload)
+    let json_str = fs::read_to_string(input_path).expect("failed to read input");
+    let value: VectorTypes = serde_json::from_str(&json_str).expect("failed to deserialize");
+    let out = serde_json::to_string(&value).expect("failed to serialize");
+    fs::write(output_path, out).expect("failed to write output");
 }
