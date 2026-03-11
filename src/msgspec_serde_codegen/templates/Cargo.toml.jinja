@@ -8,3 +8,6 @@ serde = { version = "1.0", features = ["derive"] }
 {%- if has_enums(ctx.enums) %}
 serde_repr = "0.1"
 {%- endif %}
+{%- if uses_serde_json(ctx) %}
+serde_json = "1.0"
+{%- endif %}

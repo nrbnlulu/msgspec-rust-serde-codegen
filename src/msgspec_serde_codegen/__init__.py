@@ -6,6 +6,7 @@ import typing
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin, get_type_hints
 
+import loguru
 import minijinja
 import msgspec
 
@@ -98,9 +99,19 @@ def _is_union(t: Any) -> bool:
 
 
 def _build_type_node(
-    t: Any, custom_types: dict[type, CustomType] | None = None
+    t: Any,
+    custom_types: dict[type, CustomType] | None = None,
+    struct_name: str | None = None,
+    field_name: str | None = None,
 ) -> AllPossibleTypes:
     is_optional = False
+
+    def _error(msg: str) -> ValueError:
+        if struct_name and field_name:
+            return ValueError(f"{msg} in {struct_name}.{field_name}")
+        elif struct_name:
+            return ValueError(f"{msg} in {struct_name}")
+        return ValueError(msg)
 
     if _is_union(t):
         args = get_args(t)
@@ -112,7 +123,7 @@ def _build_type_node(
         if len(non_none) == 1:
             t = non_none[0]
         else:
-            raise ValueError(f"Union with multiple non-None args not supported: {t}")
+            raise _error(f"Union with multiple non-None args not supported: {t}")
 
     if t is type(None):
         return BuiltinType(ty="null", is_optional=True)
@@ -132,15 +143,27 @@ def _build_type_node(
     if get_origin(t) is list:
         args = get_args(t)
         inner = (
-            _build_type_node(args[0], custom_types) if args else BuiltinType(ty="str")
+            _build_type_node(args[0], custom_types, struct_name, field_name)
+            if args
+            else BuiltinType(ty="str")
         )
         return ListType(of_type=inner, is_optional=is_optional)
+
+    # Check for bare dict (dict without type parameters)
+    if t is dict:
+        loguru.logger.warning(
+            f"Bare 'dict' type detected in {struct_name}.{field_name if field_name else 'field'} - "
+            "using serde_json::Value as fallback. Consider using dict[K, V] for better type safety."
+        )
+        return CustomType(ty="serde_json::Value", use="serde_json", is_optional=is_optional)
 
     if get_origin(t) is dict:
         args = get_args(t)
         if len(args) >= 2:
-            key_node = _build_type_node(args[0], custom_types)
-            value_node = _build_type_node(args[1], custom_types)
+            key_node = _build_type_node(args[0], custom_types, struct_name, field_name)
+            value_node = _build_type_node(
+                args[1], custom_types, struct_name, field_name
+            )
         else:
             key_node = BuiltinType(ty="str")
             value_node = BuiltinType(ty="str")
@@ -162,7 +185,7 @@ def _build_type_node(
                 ty=custom_type.ty, use=custom_type.use, is_optional=is_optional
             )
 
-    raise ValueError(f"Unsupported type: {t}")
+    raise _error(f"Unsupported type: {t}")
 
 
 def _build_enum(cls: type) -> EnumType:
@@ -181,6 +204,7 @@ def _build_struct(
     cls: type, custom_types: dict[type, CustomType] | None = None
 ) -> ObjectType:
     fields: list[FieldDefinition] = []
+    struct_name = cls.__name__
 
     # Find direct msgspec.Struct base (for inheritance flattening)
     base: type | None = None
@@ -209,7 +233,10 @@ def _build_struct(
     for field_name, field_type in own_hints.items():
         fields.append(
             FieldDefinition(
-                f_name=field_name, of_type=_build_type_node(field_type, custom_types)
+                f_name=field_name,
+                of_type=_build_type_node(
+                    field_type, custom_types, struct_name, field_name
+                ),
             )
         )
 
@@ -316,6 +343,15 @@ def has_int_enums(enums: list[EnumType]) -> bool:
     return any(e.is_int_enum for e in enums)
 
 
+def uses_serde_json(ctx: CodegenContext) -> bool:
+    """Check if any struct field uses serde_json::Value."""
+    for struct in ctx.structs:
+        for field in struct.fields:
+            if isinstance(field.of_type, CustomType) and "serde_json" in field.of_type.ty:
+                return True
+    return False
+
+
 # ─── Code generation ──────────────────────────────────────────────────────────
 
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -360,5 +396,6 @@ def generate(
         "Cargo.toml.jinja",
         ctx=ctx,
         has_enums=has_int_enums,
+        uses_serde_json=uses_serde_json,
     )
     (output_path / "Cargo.toml").write_text(cargo_toml)
