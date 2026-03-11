@@ -9,12 +9,24 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 import minijinja
 import msgspec
 
-
 # ─── Context types ────────────────────────────────────────────────────────────
 
 
 class BuiltinType(msgspec.Struct):
     ty: Literal["int", "str", "float", "bool", "bytes", "null"]
+    is_optional: bool = False
+
+
+class CustomType(msgspec.Struct):
+    """A custom Rust type mapping for Python types not natively supported.
+
+    Args:
+        ty: The Rust type string to use (e.g., "chrono::DateTime<chrono::Utc>")
+        use: The crate/module path for import tracking (e.g., "chrono")
+    """
+
+    ty: str
+    use: str
     is_optional: bool = False
 
 
@@ -56,13 +68,14 @@ class EnumType(msgspec.Struct):
     is_int_enum: bool = False
 
 
-type AllPossibleTypes = EnumType | ObjectType | BuiltinType | ListType
+type AllPossibleTypes = EnumType | ObjectType | BuiltinType | ListType | CustomType
 
 
 class CodegenContext(msgspec.Struct):
     crate_name: str
     structs: list[ObjectType]
     enums: list[EnumType]
+    custom_types: dict[type, CustomType]
 
 
 # ─── Type introspection ───────────────────────────────────────────────────────
@@ -76,7 +89,9 @@ def _is_union(t: Any) -> bool:
     return get_origin(t) is typing.Union or isinstance(t, builtin_types.UnionType)
 
 
-def _build_type_node(t: Any) -> AllPossibleTypes:
+def _build_type_node(
+    t: Any, custom_types: dict[type, CustomType] | None = None
+) -> AllPossibleTypes:
     is_optional = False
 
     if _is_union(t):
@@ -108,7 +123,9 @@ def _build_type_node(t: Any) -> AllPossibleTypes:
 
     if get_origin(t) is list:
         args = get_args(t)
-        inner = _build_type_node(args[0]) if args else BuiltinType(ty="str")
+        inner = (
+            _build_type_node(args[0], custom_types) if args else BuiltinType(ty="str")
+        )
         return ListType(of_type=inner, is_optional=is_optional)
 
     if isinstance(t, type) and issubclass(t, enum.Enum):
@@ -116,6 +133,14 @@ def _build_type_node(t: Any) -> AllPossibleTypes:
 
     if isinstance(t, type) and issubclass(t, msgspec.Struct):
         return ObjectRefType(name=t.__name__, is_optional=is_optional)
+
+    # Check custom types - match by exact type
+    if custom_types is not None and isinstance(t, type):
+        if t in custom_types:
+            custom_type = custom_types[t]
+            return CustomType(
+                ty=custom_type.ty, use=custom_type.use, is_optional=is_optional
+            )
 
     raise ValueError(f"Unsupported type: {t}")
 
@@ -132,7 +157,9 @@ def _build_enum(cls: type) -> EnumType:
     return EnumType(name=cls.__name__, members=members, is_int_enum=is_int_enum)
 
 
-def _build_struct(cls: type) -> ObjectType:
+def _build_struct(
+    cls: type, custom_types: dict[type, CustomType] | None = None
+) -> ObjectType:
     fields: list[FieldDefinition] = []
 
     # Find direct msgspec.Struct base (for inheritance flattening)
@@ -161,7 +188,9 @@ def _build_struct(cls: type) -> ObjectType:
 
     for field_name, field_type in own_hints.items():
         fields.append(
-            FieldDefinition(f_name=field_name, of_type=_build_type_node(field_type))
+            FieldDefinition(
+                f_name=field_name, of_type=_build_type_node(field_type, custom_types)
+            )
         )
 
     return ObjectType(name=cls.__name__, fields=fields)
@@ -183,7 +212,11 @@ def _collect_referenced_types(t: Any, visit: Any) -> None:
         visit(t)
 
 
-def build_context(rust_crate_name: str, structs: list[type]) -> CodegenContext:
+def build_context(
+    rust_crate_name: str,
+    structs: list[type],
+    custom_types: dict[type, CustomType] | None = None,
+) -> CodegenContext:
     objects: list[ObjectType] = []
     enums: list[EnumType] = []
     visited: set[type] = set()
@@ -206,7 +239,7 @@ def build_context(rust_crate_name: str, structs: list[type]) -> CodegenContext:
                     and issubclass(b, msgspec.Struct)
                 ):
                     visit(b)
-            objects.append(_build_struct(t))
+            objects.append(_build_struct(t, custom_types))
             # Visit types referenced in fields
             for hint_type in get_type_hints(t).values():
                 _collect_referenced_types(hint_type, visit)
@@ -214,7 +247,12 @@ def build_context(rust_crate_name: str, structs: list[type]) -> CodegenContext:
     for s in structs:
         visit(s)
 
-    return CodegenContext(crate_name=rust_crate_name, structs=objects, enums=enums)
+    return CodegenContext(
+        crate_name=rust_crate_name,
+        structs=objects,
+        enums=enums,
+        custom_types=custom_types or {},
+    )
 
 
 # ─── Template helpers ─────────────────────────────────────────────────────────
@@ -237,6 +275,8 @@ def _rust_type_base(type_node: Any) -> str:
             "bytes": "Vec<u8>",
             "null": "()",
         }[type_node.ty]
+    if isinstance(type_node, CustomType):
+        return type_node.ty
     if isinstance(type_node, ListType):
         return f"Vec<{rust_type(type_node.of_type)}>"
     if isinstance(type_node, (ObjectRefType, EnumRefType)):
@@ -262,6 +302,7 @@ def generate(
     output_path: Path,
     rust_crate_name: str,
     structs: list[type],
+    custom_types: dict[type, CustomType] | None = None,
 ) -> None:
     """Generate a Rust serde lib crate from msgspec Struct/Enum types.
 
@@ -269,8 +310,11 @@ def generate(
         output_path: Directory where the crate will be written.
         rust_crate_name: Name for the generated Rust crate.
         structs: List of msgspec Struct (or Enum) classes to generate types for.
+        custom_types: Optional mapping of Python types to CustomType definitions.
+            Use this to map Python types (like datetime) to custom Rust types.
+            Example: {datetime: CustomType(ty="chrono::DateTime<chrono::Utc>", use="chrono")}
     """
-    ctx = build_context(rust_crate_name, structs)
+    ctx = build_context(rust_crate_name, structs, custom_types)
     env = _make_env()
 
     src_dir = output_path / "src"
