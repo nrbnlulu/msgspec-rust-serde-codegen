@@ -43,6 +43,11 @@ class DictType(msgspec.Struct):
     is_optional: bool = False
 
 
+class SetType(msgspec.Struct):
+    of_type: Any  # TypeNode
+    is_optional: bool = False
+
+
 class ObjectRefType(msgspec.Struct):
     name: str
     is_optional: bool = False
@@ -95,7 +100,7 @@ class UnionType(msgspec.Struct):
 
 
 type AllPossibleTypes = (
-    EnumType | ObjectType | BuiltinType | ListType | DictType | CustomType | UnionType
+    EnumType | ObjectType | BuiltinType | ListType | SetType | DictType | CustomType | UnionType
 )
 
 
@@ -253,6 +258,22 @@ def _build_type_node(
         )
         return ListType(of_type=inner, is_optional=is_optional)
 
+    if t is set:
+        loguru.logger.warning(
+            f"Bare 'set' type detected in {struct_name}.{field_name if field_name else 'field'} - "
+            "using String as element type fallback. Consider using set[T] for better type safety."
+        )
+        return SetType(of_type=BuiltinType(ty="str"), is_optional=is_optional)
+
+    if get_origin(t) is set:
+        args = get_args(t)
+        inner = (
+            _build_type_node(args[0], custom_types, struct_name, field_name)
+            if args
+            else BuiltinType(ty="str")
+        )
+        return SetType(of_type=inner, is_optional=is_optional)
+
     # Check for bare dict (dict without type parameters)
     if t is dict:
         loguru.logger.warning(
@@ -359,6 +380,10 @@ def _collect_referenced_types(t: Any, visit: Any) -> None:
         for arg in get_args(t):
             _collect_referenced_types(arg, visit)
         return
+    if get_origin(t) is set:
+        for arg in get_args(t):
+            _collect_referenced_types(arg, visit)
+        return
     if get_origin(t) is dict:
         for arg in get_args(t):
             _collect_referenced_types(arg, visit)
@@ -389,6 +414,10 @@ def _collect_referenced_types_with_unions(
             _collect_referenced_types_with_unions(arg, visit_struct, visit_union)
         return
     if get_origin(t) is list:
+        for arg in get_args(t):
+            _collect_referenced_types_with_unions(arg, visit_struct, visit_union)
+        return
+    if get_origin(t) is set:
         for arg in get_args(t):
             _collect_referenced_types_with_unions(arg, visit_struct, visit_union)
         return
@@ -469,6 +498,63 @@ def build_context(
     )
 
 
+# ─── Hash tracking ────────────────────────────────────────────────────────────
+
+
+def collect_types_needing_hash(ctx: CodegenContext) -> set[str]:
+    """Find all named types (structs, enums, unions) that must derive Hash+Eq.
+
+    A type needs Hash+Eq if it appears (directly or transitively) as the
+    element type of a SetType field.
+    """
+    needs_hash: set[str] = set()
+
+    def mark_node(node: Any) -> None:
+        """Mark this type node as needing Hash+Eq and recurse into its fields."""
+        if isinstance(node, (ObjectRefType, EnumRefType)):
+            if node.name in needs_hash:
+                return
+            needs_hash.add(node.name)
+            # Recurse into struct fields so their types are also marked
+            for struct in ctx.structs:
+                if struct.name == node.name:
+                    for field in struct.fields:
+                        mark_node(field.of_type)
+        elif isinstance(node, UnionType):
+            if node.name in needs_hash:
+                return
+            needs_hash.add(node.name)
+            for variant in node.variants:
+                needs_hash.add(variant.struct_name)
+                for struct in ctx.structs:
+                    if struct.name == variant.struct_name:
+                        for field in struct.fields:
+                            mark_node(field.of_type)
+        elif isinstance(node, ListType):
+            scan_node(node)
+        elif isinstance(node, SetType):
+            mark_node(node.of_type)
+        elif isinstance(node, DictType):
+            scan_node(node)
+        # Scalars and CustomTypes already implement Hash in Rust
+
+    def scan_node(node: Any) -> None:
+        """Scan a type node for SetType usage without marking the node itself."""
+        if isinstance(node, SetType):
+            mark_node(node.of_type)
+        elif isinstance(node, ListType):
+            scan_node(node.of_type)
+        elif isinstance(node, DictType):
+            scan_node(node.key_type)
+            scan_node(node.value_type)
+
+    for struct in ctx.structs:
+        for field in struct.fields:
+            scan_node(field.of_type)
+
+    return needs_hash
+
+
 # ─── Template helpers ─────────────────────────────────────────────────────────
 
 
@@ -493,6 +579,8 @@ def _rust_type_base(type_node: Any) -> str:
         return type_node.ty
     if isinstance(type_node, ListType):
         return f"Vec<{rust_type(type_node.of_type)}>"
+    if isinstance(type_node, SetType):
+        return f"std::collections::HashSet<{rust_type(type_node.of_type)}>"
     if isinstance(type_node, DictType):
         key_ty = rust_type(type_node.key_type)
         value_ty = rust_type(type_node.value_type)
@@ -552,11 +640,14 @@ def generate(
     src_dir = output_path / "src"
     src_dir.mkdir(parents=True, exist_ok=True)
 
+    types_needing_hash = collect_types_needing_hash(ctx)
+
     lib_rs = env.render_template(
         "lib.rs.jinja",
         ctx=ctx,
         rust_type=rust_type,
         has_enums=has_int_enums,
+        types_needing_hash=types_needing_hash,
     )
     (src_dir / "lib.rs").write_text(lib_rs)
 

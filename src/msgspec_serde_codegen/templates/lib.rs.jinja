@@ -4,7 +4,11 @@ use serde_repr::{Deserialize_repr, Serialize_repr};
 {%- endif %}
 {%- for struct in ctx.structs %}
 
+{%- if struct.name in types_needing_hash %}
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+{%- else %}
 #[derive(Serialize, Deserialize, Debug, Clone)]
+{%- endif %}
 pub struct {{ struct.name }} {
 {%- for field in struct.fields %}
 {%- if field.is_flattened %}
@@ -19,7 +23,11 @@ pub struct {{ struct.name }} {
 {%- for enum_ in ctx.enums %}
 {%- if enum_.is_int_enum %}
 
+{%- if enum_.name in types_needing_hash %}
+#[derive(Serialize_repr, Deserialize_repr, Debug, Clone, PartialEq, Eq, Hash)]
+{%- else %}
 #[derive(Serialize_repr, Deserialize_repr, Debug, Clone, PartialEq)]
+{%- endif %}
 #[repr(i64)]
 pub enum {{ enum_.name }} {
 {%- for member in enum_.members %}
@@ -28,7 +36,11 @@ pub enum {{ enum_.name }} {
 }
 {%- else %}
 
+{%- if enum_.name in types_needing_hash %}
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+{%- else %}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+{%- endif %}
 pub enum {{ enum_.name }} {
 {%- for member in enum_.members %}
 {%- if member.rename is not none %}
@@ -41,7 +53,11 @@ pub enum {{ enum_.name }} {
 {%- endfor %}
 {%- for union in ctx.unions %}
 
+{%- if union.name in types_needing_hash %}
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+{%- else %}
 #[derive(Serialize, Deserialize, Debug, Clone)]
+{%- endif %}
 #[serde(tag = "{{ union.tag_field }}")]
 pub enum {{ union.name }} {
 {%- for variant in union.variants %}
