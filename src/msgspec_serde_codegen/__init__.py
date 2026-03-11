@@ -35,6 +35,12 @@ class ListType(msgspec.Struct):
     is_optional: bool = False
 
 
+class DictType(msgspec.Struct):
+    key_type: Any  # TypeNode (typically str)
+    value_type: Any  # TypeNode
+    is_optional: bool = False
+
+
 class ObjectRefType(msgspec.Struct):
     name: str
     is_optional: bool = False
@@ -68,7 +74,9 @@ class EnumType(msgspec.Struct):
     is_int_enum: bool = False
 
 
-type AllPossibleTypes = EnumType | ObjectType | BuiltinType | ListType | CustomType
+type AllPossibleTypes = (
+    EnumType | ObjectType | BuiltinType | ListType | DictType | CustomType
+)
 
 
 class CodegenContext(msgspec.Struct):
@@ -127,6 +135,18 @@ def _build_type_node(
             _build_type_node(args[0], custom_types) if args else BuiltinType(ty="str")
         )
         return ListType(of_type=inner, is_optional=is_optional)
+
+    if get_origin(t) is dict:
+        args = get_args(t)
+        if len(args) >= 2:
+            key_node = _build_type_node(args[0], custom_types)
+            value_node = _build_type_node(args[1], custom_types)
+        else:
+            key_node = BuiltinType(ty="str")
+            value_node = BuiltinType(ty="str")
+        return DictType(
+            key_type=key_node, value_type=value_node, is_optional=is_optional
+        )
 
     if isinstance(t, type) and issubclass(t, enum.Enum):
         return EnumRefType(name=t.__name__, is_optional=is_optional)
@@ -206,6 +226,10 @@ def _collect_referenced_types(t: Any, visit: Any) -> None:
         for arg in get_args(t):
             _collect_referenced_types(arg, visit)
         return
+    if get_origin(t) is dict:
+        for arg in get_args(t):
+            _collect_referenced_types(arg, visit)
+        return
     if isinstance(t, type) and (
         issubclass(t, msgspec.Struct) or issubclass(t, enum.Enum)
     ):
@@ -279,6 +303,10 @@ def _rust_type_base(type_node: Any) -> str:
         return type_node.ty
     if isinstance(type_node, ListType):
         return f"Vec<{rust_type(type_node.of_type)}>"
+    if isinstance(type_node, DictType):
+        key_ty = rust_type(type_node.key_type)
+        value_ty = rust_type(type_node.value_type)
+        return f"std::collections::HashMap<{key_ty}, {value_ty}>"
     if isinstance(type_node, (ObjectRefType, EnumRefType)):
         return type_node.name
     raise ValueError(f"Unknown type node: {type_node}")
