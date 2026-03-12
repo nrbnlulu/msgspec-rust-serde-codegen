@@ -5,7 +5,7 @@ pub struct SetTypes {
     pub strs: std::collections::HashSet<String>,
     pub colors: std::collections::HashSet<Color>,
     pub points: std::collections::HashSet<Point>,
-    pub tags: std::collections::HashSet<TagaTagb>,
+    pub tags: std::collections::HashSet<TagATagB>,
 }
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Point {
@@ -31,9 +31,9 @@ pub enum Color {
 }
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 #[serde(tag = "type")]
-pub enum TagaTagb {
+pub enum TagATagB {
     #[serde(rename = "TagA")]
-    Taga(TagA),
+    TagA(TagA),
     #[serde(rename = "TagB")]
-    Tagb(TagB),
+    TagB(TagB),
 }

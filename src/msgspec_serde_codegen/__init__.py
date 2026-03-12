@@ -202,12 +202,9 @@ def _build_union_type(
                 f"{t.__name__} uses '{info.tag_field}' but expected '{tag_field}'"
             )
 
-        # Create variant name (PascalCase)
-        variant_name = _to_pascal_case(t.__name__)
-
         variants.append(
             UnionVariant(
-                name=variant_name,
+                name=t.__name__,
                 struct_name=t.__name__,
                 tag=str(info.tag) if info.tag is not None else t.__name__,
                 tag_field=info.tag_field,
@@ -725,7 +722,6 @@ def generate(
         "lib.rs.jinja",
         ctx=ctx,
         rust_type=rust_type,
-        has_enums=has_int_enums,
         types_needing_hash=types_needing_hash,
     )
     (src_dir / "lib.rs").write_text(lib_rs)
@@ -733,7 +729,6 @@ def generate(
     cargo_toml = env.render_template(
         "Cargo.toml.jinja",
         ctx=ctx,
-        has_enums=has_int_enums,
         uses_serde_json=uses_serde_json,
     )
     (output_path / "Cargo.toml").write_text(cargo_toml)
