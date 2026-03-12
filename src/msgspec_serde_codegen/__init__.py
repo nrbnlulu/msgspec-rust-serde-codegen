@@ -115,6 +115,16 @@ class CodegenContext(msgspec.Struct):
 # ─── Type introspection ───────────────────────────────────────────────────────
 
 
+def _resolve_type_alias(t: Any) -> Any:
+    """Resolve PEP 695 type aliases (``type Url = str``) to their underlying type.
+
+    Chains are fully unwrapped: ``type A = B``, ``type B = str`` → ``str``.
+    """
+    while isinstance(t, typing.TypeAliasType):
+        t = t.__value__
+    return t
+
+
 def _to_pascal_case(s: str) -> str:
     return "".join(word.capitalize() for word in s.lower().split("_"))
 
@@ -233,6 +243,15 @@ def _build_type_node(
                 f"Union with multiple non-None args not supported: {t}. "
                 "For tagged unions, all types must be msgspec.Struct with tag=True"
             )
+
+    # Resolve PEP 695 type aliases (type Url = str), checking custom_types first
+    if isinstance(t, typing.TypeAliasType):
+        if custom_types is not None and t in custom_types:
+            custom_type = custom_types[t]
+            return CustomType(
+                ty=custom_type.ty, use=custom_type.use, is_optional=is_optional
+            )
+        t = _resolve_type_alias(t)
 
     if t is type(None):
         return BuiltinType(ty="null", is_optional=True)
@@ -371,6 +390,7 @@ def _build_struct(
 
 
 def _collect_referenced_types(t: Any, visit: Any) -> None:
+    t = _resolve_type_alias(t)
     if _is_union(t):
         for arg in get_args(t):
             if arg is not type(None):
@@ -400,6 +420,7 @@ def _collect_referenced_types_with_unions(
     visit_union: Any,
 ) -> None:
     """Collect referenced types including unions."""
+    t = _resolve_type_alias(t)
     if _is_union(t):
         args = get_args(t)
         non_none = [a for a in args if a is not type(None)]
