@@ -9,7 +9,7 @@ use serde_repr::{Deserialize_repr, Serialize_repr};
 {%- else %}
 #[derive(Serialize, Deserialize, Debug, Clone)]
 {%- endif %}
-pub struct {{ struct.name }} {
+pub struct {{ struct.name }}{% if struct.type_params %}<{{ struct.type_params | join(', ') }}>{% endif %} {
 {%- for field in struct.fields %}
 {%- if field.is_flattened %}
     #[serde(flatten)]

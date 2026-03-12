@@ -58,6 +58,21 @@ class EnumRefType(msgspec.Struct):
     is_optional: bool = False
 
 
+class TypeVarRef(msgspec.Struct):
+    """A generic type parameter (T, U, …) inside a generic struct definition."""
+
+    name: str
+    is_optional: bool = False
+
+
+class GenericRefType(msgspec.Struct):
+    """A concrete generic struct instantiation, e.g. ``WithLocation[int]``."""
+
+    name: str
+    type_args: list[Any]  # TypeNode instances for each type argument
+    is_optional: bool = False
+
+
 class FieldDefinition(msgspec.Struct):
     f_name: str
     of_type: Any  # TypeNode
@@ -67,6 +82,7 @@ class FieldDefinition(msgspec.Struct):
 class ObjectType(msgspec.Struct):
     name: str
     fields: list[FieldDefinition]
+    type_params: list[str] = []  # e.g. ["T", "U"] for generic structs
 
 
 class EnumMember(msgspec.Struct):
@@ -100,7 +116,16 @@ class UnionType(msgspec.Struct):
 
 
 type AllPossibleTypes = (
-    EnumType | ObjectType | BuiltinType | ListType | SetType | DictType | CustomType | UnionType
+    EnumType
+    | ObjectType
+    | BuiltinType
+    | ListType
+    | SetType
+    | DictType
+    | CustomType
+    | UnionType
+    | TypeVarRef
+    | GenericRefType
 )
 
 
@@ -323,6 +348,19 @@ def _build_type_node(
     if isinstance(t, type) and issubclass(t, msgspec.Struct):
         return ObjectRefType(name=t.__name__, is_optional=is_optional)
 
+    # Handle generic type parameter (T, U, …) inside a generic struct definition
+    if isinstance(t, typing.TypeVar):
+        return TypeVarRef(name=t.__name__, is_optional=is_optional)
+
+    # Handle concrete generic instantiation, e.g. WithLocation[int]
+    origin = get_origin(t)
+    if origin is not None and isinstance(origin, type) and issubclass(origin, msgspec.Struct):
+        type_args = [
+            _build_type_node(arg, custom_types, struct_name, field_name)
+            for arg in get_args(t)
+        ]
+        return GenericRefType(name=origin.__name__, type_args=type_args, is_optional=is_optional)
+
     # Check custom types - match by exact type
     if custom_types is not None and isinstance(t, type):
         if t in custom_types:
@@ -386,7 +424,8 @@ def _build_struct(
             )
         )
 
-    return ObjectType(name=cls.__name__, fields=fields)
+    type_params = [tp.__name__ for tp in getattr(cls, "__type_params__", ())]
+    return ObjectType(name=cls.__name__, fields=fields, type_params=type_params)
 
 
 def _collect_referenced_types(t: Any, visit: Any) -> None:
@@ -405,6 +444,13 @@ def _collect_referenced_types(t: Any, visit: Any) -> None:
             _collect_referenced_types(arg, visit)
         return
     if get_origin(t) is dict:
+        for arg in get_args(t):
+            _collect_referenced_types(arg, visit)
+        return
+    # Concrete generic instantiation, e.g. WithLocation[int]
+    origin = get_origin(t)
+    if origin is not None and isinstance(origin, type) and issubclass(origin, (msgspec.Struct, enum.Enum)):
+        visit(origin)
         for arg in get_args(t):
             _collect_referenced_types(arg, visit)
         return
@@ -443,6 +489,13 @@ def _collect_referenced_types_with_unions(
             _collect_referenced_types_with_unions(arg, visit_struct, visit_union)
         return
     if get_origin(t) is dict:
+        for arg in get_args(t):
+            _collect_referenced_types_with_unions(arg, visit_struct, visit_union)
+        return
+    # Concrete generic instantiation, e.g. WithLocation[int]
+    origin = get_origin(t)
+    if origin is not None and isinstance(origin, type) and issubclass(origin, msgspec.Struct):
+        visit_struct(origin)
         for arg in get_args(t):
             _collect_referenced_types_with_unions(arg, visit_struct, visit_union)
         return
@@ -610,6 +663,11 @@ def _rust_type_base(type_node: Any) -> str:
         return type_node.name
     if isinstance(type_node, (ObjectRefType, EnumRefType)):
         return type_node.name
+    if isinstance(type_node, TypeVarRef):
+        return type_node.name
+    if isinstance(type_node, GenericRefType):
+        args_str = ", ".join(rust_type(arg) for arg in type_node.type_args)
+        return f"{type_node.name}<{args_str}>"
     raise ValueError(f"Unknown type node: {type_node}")
 
 
