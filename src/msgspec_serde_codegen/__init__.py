@@ -399,10 +399,16 @@ def _build_struct(
             break
 
     if base is not None:
+        # Check __orig_bases__ for a parameterized generic base, e.g. Foo[T]
+        base_type_node: Any = ObjectRefType(name=base.__name__)
+        for ob in getattr(cls, "__orig_bases__", ()):
+            if get_origin(ob) is base:
+                base_type_node = _build_type_node(ob, custom_types, struct_name, None)
+                break
         fields.append(
             FieldDefinition(
                 f_name=base.__name__.lower(),
-                of_type=ObjectRefType(name=base.__name__),
+                of_type=base_type_node,
                 is_flattened=True,
             )
         )

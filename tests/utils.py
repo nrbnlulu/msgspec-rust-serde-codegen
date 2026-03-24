@@ -37,7 +37,6 @@ def create_cli_binary(
         cargo_deps = """
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-serde_repr = "0.1"
 """
     (crate_path / "src" / "main.rs").write_text(main_content)
 

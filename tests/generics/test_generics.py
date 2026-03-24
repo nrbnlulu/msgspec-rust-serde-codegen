@@ -43,6 +43,11 @@ class WithMeta[T](msgspec.Struct):
     node: T
 
 
+# Generic inheritance: derived passes T through to the base
+class WithMetaAndId[T](WithMeta[T]):
+    id: int
+
+
 # Generic struct with two type parameters
 class Pair[A, B](msgspec.Struct):
     first: A
@@ -108,6 +113,18 @@ def test_generic_struct_auto_collected() -> None:
     assert "WithMeta" in names
     assert "Coord" in names
     assert "Pair" in names
+
+
+def test_generic_inheritance_flattened_field_passes_type_param() -> None:
+    """The flattened base field of WithMetaAndId[T] must be WithMeta<T>, not bare WithMeta."""
+    ctx = build_context("test", [WithMetaAndId, WithMeta])
+    derived = next(s for s in ctx.structs if s.name == "WithMetaAndId")
+    base_field = next(f for f in derived.fields if f.is_flattened)
+    assert isinstance(base_field.of_type, GenericRefType)
+    assert base_field.of_type.name == "WithMeta"
+    assert len(base_field.of_type.type_args) == 1
+    assert isinstance(base_field.of_type.type_args[0], TypeVarRef)
+    assert base_field.of_type.type_args[0].name == "T"
 
 
 def test_optional_generic_field() -> None:

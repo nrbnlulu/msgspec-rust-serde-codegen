@@ -1,35 +1,36 @@
 use serde::{Deserialize, Serialize};
-{%- for struct in ctx.structs %}
 
-{%- if struct.name in types_needing_hash %}
+{%- for struct in ctx.structs %}
+    {%- if struct.name in types_needing_hash %}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
-{%- else %}
+    {%- else %}
 #[derive(Serialize, Deserialize, Debug, Clone)]
-{%- endif %}
+    {%- endif %}
 pub struct {{ struct.name }}{% if struct.type_params %}<{{ struct.type_params | join(', ') }}>{% endif %} {
-{%- for field in struct.fields %}
-{%- if field.is_flattened %}
+    {%- for field in struct.fields %}
+        {%- if field.is_flattened %}
     #[serde(flatten)]
     pub {{ field.f_name }}: {{ rust_type(field.of_type) }},
-{%- else %}
+        {%- else %}
     pub {{ field.f_name }}: {{ rust_type(field.of_type) }},
-{%- endif %}
-{%- endfor %}
+        {%- endif %}
+    {%- endfor %}
 }
 {%- endfor %}
-{%- for enum_ in ctx.enums %}
-{%- if enum_.is_int_enum %}
 
-{%- if enum_.name in types_needing_hash %}
+{%- for enum_ in ctx.enums %}
+    {%- if enum_.is_int_enum %}
+
+        {%- if enum_.name in types_needing_hash %}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-{%- else %}
+        {%- else %}
 #[derive(Debug, Clone, Copy, PartialEq)]
-{%- endif %}
+        {%- endif %}
 #[repr(i64)]
 pub enum {{ enum_.name }} {
-{%- for member in enum_.members %}
+        {%- for member in enum_.members %}
     {{ member.name }} = {{ member.value }},
-{%- endfor %}
+        {%- endfor %}
 }
 
 impl serde::Serialize for {{ enum_.name }} {
@@ -48,42 +49,43 @@ impl<'de> serde::Deserialize<'de> for {{ enum_.name }} {
     {
         let value = i64::deserialize(deserializer)?;
         match value {
-{%- for member in enum_.members %}
+        {%- for member in enum_.members %}
             {{ member.value }} => Ok(Self::{{ member.name }}),
-{%- endfor %}
+        {%- endfor %}
             other => Err(serde::de::Error::custom(format!("unknown {{ enum_.name }} value: {}", other))),
         }
     }
 }
-{%- else %}
+    {%- else %}
 
-{%- if enum_.name in types_needing_hash %}
+        {%- if enum_.name in types_needing_hash %}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
-{%- else %}
+        {%- else %}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-{%- endif %}
+        {%- endif %}
 pub enum {{ enum_.name }} {
-{%- for member in enum_.members %}
-{%- if member.rename is not none %}
+        {%- for member in enum_.members %}
+            {%- if member.rename is not none %}
     #[serde(rename = "{{ member.rename }}")]
-{%- endif %}
+            {%- endif %}
     {{ member.name }},
-{%- endfor %}
+        {%- endfor %}
 }
-{%- endif %}
+    {%- endif %}
 {%- endfor %}
+
 {%- for union in ctx.unions %}
 
-{%- if union.name in types_needing_hash %}
+    {%- if union.name in types_needing_hash %}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
-{%- else %}
+    {%- else %}
 #[derive(Serialize, Deserialize, Debug, Clone)]
-{%- endif %}
+    {%- endif %}
 #[serde(tag = "{{ union.tag_field }}")]
 pub enum {{ union.name }} {
-{%- for variant in union.variants %}
+    {%- for variant in union.variants %}
     #[serde(rename = "{{ variant.tag }}")]
     {{ variant.name }}({{ variant.struct_name }}),
-{%- endfor %}
+    {%- endfor %}
 }
 {%- endfor %}
